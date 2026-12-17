@@ -21,14 +21,14 @@ Sensor readings and the chosen action are printed to the serial monitor at 9600 
 
 | Part | Pins |
 |---|---|
-| Arduino (Uno or Mega) | |
+| Arduino Mega | |
 | 2 × IR line sensors (LOW over the black line) | Left D8, right D9 |
 | L298N motor driver | IN1–IN4 on D3, D4, D5, D6; ENA D2, ENB D7 |
 | HC-SR04 ultrasonic sensor | Trig D11, Echo D12 |
 | TCS3200 colour sensor | S0 A5, S1 A4, S2 A1, S3 A0, OUT D13 |
 | 2 × DC geared motors, chassis, battery pack | |
 
-ENA and ENB need PWM-capable pins: D2 and D7 are PWM pins on the Arduino Mega but not on the Uno, so move them to PWM pins (for example D10 and D3) if you use an Uno.
+ENA and ENB need PWM pins. D2 and D7 are PWM pins on an Arduino Mega, so the wiring above is for a Mega. On an Uno they are not, and only D10 is left free among the Uno's PWM pins, so use a Mega or rewire the motor pins.
 
 ### Upload
 
@@ -51,7 +51,7 @@ The sketches I wrote while building the robot, oldest first. The git history has
 | [`video`](development/video) | Ultrasonic obstacle test |
 | [`U_TURN`](development/U_TURN) | Adds the TCS3200 colour sensor |
 | [`Line_following_robot`](development/Line_following_robot) | A minimal two-IR line follower |
-| [`TESTRUN_MINI`](development/TESTRUN_MINI) | Motor test: forward, turn and stop sequence |
+| [`TESTRUN_MINI`](development/TESTRUN_MINI) | Motor test: forward, backward, each motor alone, and stop |
 | [`linefollower`](development/linefollower) | Cleaned-up two-IR line follower |
 
 The QTR sketches need the **QTRSensors** library by Pololu, and `PID_Line_Follower` also needs the **L298N** library. Install both from the Arduino Library Manager.
