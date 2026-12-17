@@ -1,3 +1,6 @@
 build/
 *.hex
 *.elf
+test/test_logic
+test/simulate
+*.exe

@@ -1,229 +1,187 @@
-// Pin assignments for IR sensors
-const int leftSensor = 8;  // Left IR sensor
-const int rightSensor = 9; // Right IR sensor
+// AGV: PID line following with obstacle stop and colour markers, on an Arduino Uno with an L298N.
+//
+// Priority each cycle:
+//   1. Obstacle closer than OBSTACLE_CM: stop.
+//   2. Red patch under the robot: drive straight across it at normal speed.
+//   3. Otherwise follow the line with PID, at SLOW_SPEED inside a green zone and NORMAL_SPEED elsewhere.
+//   4. Line lost for LOST_LINE_STOP_MS: stop.
 
-// Pin assignments for motor driver
-const int motorLeftForward = 3;  // IN1
-const int motorLeftBackward = 4; // IN2
-const int motorRightForward = 5; // IN3
-const int motorRightBackward = 6; // IN4
+#include "agv_logic.h"
 
-// Enable pins for PWM control
-const int motorEnableLeft = 2;   // ENA
-const int motorEnableRight = 7;  // ENB
+// IR line sensors: LOW means the sensor is over the black line.
+const int LEFT_IR = 8;
+const int RIGHT_IR = 9;
 
-// Pin assignments for ultrasonic sensor
-const int trigPin = 11;          // Trigger pin for ultrasonic sensor
-const int echoPin = 12;
+// L298N motor driver. ENA and ENB set the speed, so they must be PWM pins (on the Uno: 3, 5, 6, 9, 10, 11).
+const int IN1 = 3;  // left motor forward
+const int IN2 = 4;  // left motor backward
+const int IN3 = 7;  // right motor forward
+const int IN4 = 6;  // right motor backward
+const int ENA = 10; // left motor speed (PWM)
+const int ENB = 5;  // right motor speed (PWM)
 
-// Echo pin for ultrasonic sensor
-// TCS3200 Color Sensor Pins
-const int s0 = A5; // S0 pin of TCS3200 (changed to analog)
-const int s1 = A4; // S1 pin of TCS3200 (changed to analog)
-const int s2 = A1; // S2 pin of TCS3200 (changed to analog)
-const int s3 = A0; // S3 pin of TCS3200 (changed to analog)
-const int outPin = 13; // OUT pin of TCS3200 (kept as digital)
+// HC-SR04 ultrasonic sensor.
+const int TRIG = 11;
+const int ECHO = 12;
 
-// Maximum and base motor speed settings
-const int maxSpeed = 200;   // Maximum motor speed (out of 255)
-const int baseSpeed = 130;  // Base motor speed for moving forward
+// TCS3200 colour sensor.
+const int S0 = A5;
+const int S1 = A4;
+const int S2 = A1;
+const int S3 = A0;
+const int COLOUR_OUT = 13;
 
-// Variable for obstacle detection threshold
-const int obstacleDistanceThreshold = 15;  // Stop if obstacle is within 15 cm
+// Speeds are PWM values from 0 to 255.
+const int NORMAL_SPEED = 150;
+const int SLOW_SPEED = 100;
+const int MAX_SPEED = 220;
 
-// Variables for color sensor readings
-int redValue = 0;
-int greenValue = 0;
-int blueValue = 0;
+const int OBSTACLE_CM = 15;
+const unsigned long LOST_LINE_STOP_MS = 1000;
+const unsigned long LOOP_MS = 20;
+const float COLOUR_MARGIN = 0.8;  // a colour must read 20% stronger than the other two
+
+// PID gains, in PWM steps per unit of error. Tune these on your track: raise KP until the robot
+// wobbles, then raise KD to calm the wobble. KI corrects a steady drift to one side.
+Pid pid(60.0, 2.0, 40.0, 20.0);
+
+int lastError = 0;
+unsigned long lineSeenAt = 0;
+unsigned long loopCount = 0;
 
 void setup() {
-  // Initialize motor pins as outputs
-  pinMode(motorLeftForward, OUTPUT);
-  pinMode(motorLeftBackward, OUTPUT);
-  pinMode(motorRightForward, OUTPUT);
-  pinMode(motorRightBackward, OUTPUT);
-  pinMode(motorEnableLeft, OUTPUT);
-  pinMode(motorEnableRight, OUTPUT);
+  pinMode(LEFT_IR, INPUT);
+  pinMode(RIGHT_IR, INPUT);
+  pinMode(IN1, OUTPUT);
+  pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT);
+  pinMode(IN4, OUTPUT);
+  pinMode(ENA, OUTPUT);
+  pinMode(ENB, OUTPUT);
+  pinMode(TRIG, OUTPUT);
+  pinMode(ECHO, INPUT);
+  pinMode(S0, OUTPUT);
+  pinMode(S1, OUTPUT);
+  pinMode(S2, OUTPUT);
+  pinMode(S3, OUTPUT);
+  pinMode(COLOUR_OUT, INPUT);
 
-  // Initialize sensor pins as inputs
-  pinMode(leftSensor, INPUT);
-  pinMode(rightSensor, INPUT);
-  
-  // Initialize ultrasonic sensor pins
-  pinMode(trigPin, OUTPUT);
-  pinMode(echoPin, INPUT);
+  // S0 HIGH, S1 LOW: 20% output frequency scaling, which suits pulseIn on the Uno.
+  digitalWrite(S0, HIGH);
+  digitalWrite(S1, LOW);
 
-  // Initialize color sensor pins
-  pinMode(s0, OUTPUT);
-  pinMode(s1, OUTPUT);
-  pinMode(s2, OUTPUT);
-  pinMode(s3, OUTPUT);
-  pinMode(outPin, INPUT);
-
-  // Configure color sensor to set scaling (S0 and S1 control frequency scaling)
-  digitalWrite(s0, HIGH); // Output frequency scaling at 100%
-  digitalWrite(s1, LOW);
-
-  // Begin serial communication (for debugging)
   Serial.begin(9600);
-  
-  // Set initial motor speed
-  analogWrite(motorEnableLeft, baseSpeed);
-  analogWrite(motorEnableRight, baseSpeed);
+  stopMotors();
+  lineSeenAt = millis();
 }
 
 void loop() {
-  // Read sensor values
-  int leftValue = digitalRead(leftSensor);
-  int rightValue = digitalRead(rightSensor);
+  unsigned long now = millis();
+  bool leftOnLine = digitalRead(LEFT_IR) == LOW;
+  bool rightOnLine = digitalRead(RIGHT_IR) == LOW;
+  long distance = readDistanceCm();
+  Colour colour = readColour();
 
-  // Read distance from ultrasonic sensor
-  long distance = readUltrasonicDistance();
-
-  // Read the color sensor data
-  readColor();
-
-  // Debugging information
-  Serial.print("Left: ");
-  Serial.print(leftValue);
-  Serial.print(" | Right: ");
-  Serial.print(rightValue);
-  Serial.print(" | Distance: ");
-  Serial.print(distance);
-  Serial.print(" cm");
-  Serial.print(" | Red: ");
-  Serial.print(redValue);
-  Serial.print(" | Green: ");
-  Serial.print(greenValue);
-  Serial.print(" | Blue: ");
-  Serial.println(blueValue);
-
-  // Check for obstacles
-  if (distance > 0 && distance < obstacleDistanceThreshold) {
-    // Stop the robot if an obstacle is too close
-    Serial.println("Obstacle detected! Stopping.");
-    stopMoving();
-  } 
-  else if (redValue < greenValue && redValue < blueValue) {
-    // Stop if blue color is detected
-    moveForward();
-  }
-  else if (greenValue < blueValue && greenValue < redValue) {
-    // Perform action if green color is detected
-    Serial.println("Green detected! Moving forward slowly.");
-    moveForwardSlow();
-  }
-  else {
-    // Line following logic
-    if (leftValue == LOW && rightValue == LOW) {
-      // Both sensors detect black line - Move forward
-      Serial.println("Moving forward.");
-      moveForward();
-    } 
-    else if (leftValue == LOW && rightValue == HIGH) {
-      // Left sensor on line, right sensor off line - Turn right
-      Serial.println("Turning right.");
-      turnLeft();
-    } 
-    else if (leftValue == HIGH && rightValue == LOW) {
-      // Right sensor on line, left sensor off line - Turn left
-      Serial.println("Turning left.");
-      turnRight();
-    } 
-    else {
-      // If both sensors are off the line - Stop or adjust
-      Serial.println("No line detected. Stopping.");
-      stopMoving();
-    }
+  if (distance > 0 && distance < OBSTACLE_CM) {
+    stopMotors();
+    pid.reset();
+    report("obstacle", leftOnLine, rightOnLine, distance, colour, 0, 0);
+    delay(LOOP_MS);
+    return;
   }
 
-  delay(50);  // Small delay for stability
+  if (colour == COLOUR_RED) {
+    // The black line may be hidden under the red patch: cross it straight.
+    drive(NORMAL_SPEED, NORMAL_SPEED);
+    pid.reset();
+    lineSeenAt = now;
+    report("red: straight", leftOnLine, rightOnLine, distance, colour, NORMAL_SPEED, NORMAL_SPEED);
+    delay(LOOP_MS);
+    return;
+  }
+
+  if (leftOnLine || rightOnLine) {
+    lineSeenAt = now;
+  } else if (now - lineSeenAt > LOST_LINE_STOP_MS) {
+    stopMotors();
+    pid.reset();
+    lastError = 0;
+    report("line lost", leftOnLine, rightOnLine, distance, colour, 0, 0);
+    delay(LOOP_MS);
+    return;
+  }
+
+  int error = lineError(leftOnLine, rightOnLine, lastError);
+  if (leftOnLine != rightOnLine) lastError = error;  // remember which side the line was last seen on
+
+  int baseSpeed = (colour == COLOUR_GREEN) ? SLOW_SPEED : NORMAL_SPEED;
+  int left, right;
+  wheelSpeeds(baseSpeed, pid.update(error), MAX_SPEED, left, right);
+  drive(left, right);
+  report(colour == COLOUR_GREEN ? "green: slow PID" : "PID", leftOnLine, rightOnLine, distance, colour, left, right);
+
+  delay(LOOP_MS);
 }
 
-// Function to read the distance using the ultrasonic sensor
-long readUltrasonicDistance() {
-  digitalWrite(trigPin, LOW);
+// Both motors forward at the given PWM speeds.
+void drive(int leftSpeed, int rightSpeed) {
+  digitalWrite(IN1, HIGH);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, HIGH);
+  digitalWrite(IN4, LOW);
+  analogWrite(ENA, leftSpeed);
+  analogWrite(ENB, rightSpeed);
+}
+
+void stopMotors() {
+  digitalWrite(IN1, LOW);
+  digitalWrite(IN2, LOW);
+  digitalWrite(IN3, LOW);
+  digitalWrite(IN4, LOW);
+  analogWrite(ENA, 0);
+  analogWrite(ENB, 0);
+}
+
+// Distance in cm, or 0 when nothing echoes back within about 4 m.
+long readDistanceCm() {
+  digitalWrite(TRIG, LOW);
   delayMicroseconds(2);
-  digitalWrite(trigPin, HIGH);
+  digitalWrite(TRIG, HIGH);
   delayMicroseconds(10);
-  digitalWrite(trigPin, LOW);
-
-  long duration = pulseIn(echoPin, HIGH);
-  long distance = duration * 0.034 / 2; // Convert to distance in cm
-  return distance;
+  digitalWrite(TRIG, LOW);
+  unsigned long duration = pulseIn(ECHO, HIGH, 25000UL);  // timeout so a missing echo cannot stall the robot
+  return duration * 0.034 / 2;
 }
 
-// Function to stop the robot
-void stopMoving() {
-  // Stop both motors
-  digitalWrite(motorLeftForward, LOW);
-  digitalWrite(motorLeftBackward, LOW);
-  digitalWrite(motorRightForward, LOW);
-  digitalWrite(motorRightBackward, LOW);
+unsigned long readChannel(int s2, int s3) {
+  digitalWrite(S2, s2);
+  digitalWrite(S3, s3);
+  delay(2);
+  return pulseIn(COLOUR_OUT, LOW, 20000UL);
 }
 
-// Function to move the robot forward
-void moveForward() {
-  // Move forward by setting the motors to rotate forward
-  digitalWrite(motorLeftForward, HIGH);
-  digitalWrite(motorLeftBackward, LOW);
-  digitalWrite(motorRightForward, HIGH);
-  digitalWrite(motorRightBackward, LOW);
-  analogWrite(motorEnableLeft, baseSpeed); // Control speed with PWM
-  analogWrite(motorEnableRight, baseSpeed);
+Colour readColour() {
+  unsigned long red = readChannel(LOW, LOW);
+  unsigned long green = readChannel(HIGH, HIGH);
+  unsigned long blue = readChannel(LOW, HIGH);
+  return dominantColour(red, green, blue, COLOUR_MARGIN);
 }
 
-// Function to move the robot forward slowly
-void moveForwardSlow() {
-  // Move forward slowly by reducing motor speed
-  int slowSpeed = baseSpeed / 2;
-  digitalWrite(motorLeftForward, HIGH);
-  digitalWrite(motorLeftBackward, LOW);
-  digitalWrite(motorRightForward, HIGH);
-  digitalWrite(motorRightBackward, LOW);
-  analogWrite(motorEnableLeft, slowSpeed);
-  analogWrite(motorEnableRight, slowSpeed);
-}
-
-// Function to turn the robot to the right
-void turnRight() {
-  // Turn right by moving the left motor forward and stopping the right motor
-  digitalWrite(motorLeftForward, HIGH);
-  digitalWrite(motorLeftBackward, LOW);
-  digitalWrite(motorRightForward, LOW);
-  digitalWrite(motorRightBackward, LOW);
-  analogWrite(motorEnableLeft, maxSpeed);
-  analogWrite(motorEnableRight, 0);
-}
-
-// Function to turn the robot to the left
-void turnLeft() {
-  // Turn left by moving the right motor forward and stopping the left motor
-  digitalWrite(motorLeftForward, LOW);
-  digitalWrite(motorLeftBackward, LOW);
-  digitalWrite(motorRightForward, HIGH);
-  digitalWrite(motorRightBackward, LOW);
-  analogWrite(motorEnableLeft, 0);
-  analogWrite(motorEnableRight, maxSpeed);
-}
-
-// Function to read color using the TCS3200 sensor with analog control pins
-void readColor() {
-  // Set to read red color
-  digitalWrite(s2, LOW);
-  digitalWrite(s3, LOW);
-  delay(10); // Allow the sensor to settle
-  redValue = pulseIn(outPin, LOW);
-
-  // Set to read green color
-  digitalWrite(s2, HIGH);
-  digitalWrite(s3, HIGH);
-  delay(10);
-  greenValue = pulseIn(outPin, LOW);
-
-  // Set to read blue color
-  digitalWrite(s2, LOW);
-  digitalWrite(s3, HIGH);
-  delay(10);
-  blueValue = pulseIn(outPin, LOW);
+// Prints the robot's state about twice a second; printing every cycle would slow the loop down.
+void report(const char *action, bool leftOnLine, bool rightOnLine, long distance, Colour colour, int left, int right) {
+  if (loopCount++ % 10 != 0) return;
+  static const char *names[] = {"none", "red", "green", "blue"};
+  Serial.print(action);
+  Serial.print(" | IR L:");
+  Serial.print(leftOnLine ? "line" : "-");
+  Serial.print(" R:");
+  Serial.print(rightOnLine ? "line" : "-");
+  Serial.print(" | ");
+  Serial.print(distance);
+  Serial.print(" cm | colour: ");
+  Serial.print(names[colour]);
+  Serial.print(" | speed L:");
+  Serial.print(left);
+  Serial.print(" R:");
+  Serial.println(right);
 }
