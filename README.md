@@ -21,14 +21,14 @@ Sensor readings and the chosen action are printed to the serial monitor at 9600 
 
 | Part | Pins |
 |---|---|
-| Arduino Mega | |
+| Arduino Uno | |
 | 2 × IR line sensors (LOW over the black line) | Left D8, right D9 |
 | L298N motor driver | IN1–IN4 on D3, D4, D5, D6; ENA D2, ENB D7 |
 | HC-SR04 ultrasonic sensor | Trig D11, Echo D12 |
 | TCS3200 colour sensor | S0 A5, S1 A4, S2 A1, S3 A0, OUT D13 |
 | 2 × DC geared motors, chassis, battery pack | |
 
-ENA and ENB need PWM pins. D2 and D7 are PWM pins on an Arduino Mega, so the wiring above is for a Mega. On an Uno they are not, and only D10 is left free among the Uno's PWM pins, so use a Mega or rewire the motor pins.
+On the Uno, D2 and D7 are not PWM pins, so `analogWrite` there turns the motors fully on (values of 128 or more) or off (below 128) rather than setting a speed. To get real speed control, move ENA and ENB to PWM pins; D10 is the only one still free in this wiring.
 
 ### Upload
 
